@@ -113,13 +113,13 @@ a shorter full collection at INFO (`gc generation 2 collection took X s, started
 
 ### The start-up report
 
-After the start-up delay, just before the apply's own full collection, one INFO line (the service `gc_tuning.apply` does not write it):
+After the start-up delay the apply logs one INFO line, after its own `gc tuning applied` line (the service `gc_tuning.apply` does not write it). The numbers in it are taken before the apply's own full collection, so that collection is not counted in them:
 
 ```
 gc start-up report: window_s=1, full_since_process_start=0, full_observed=0, full_1s_or_more=0, longest_full_s=0.000, longest_any_s=0.068, full_pause_s=0.000, all_pause_s=0.316, thresholds=(2000, 10, 10) 0-0 s; (50000, 10, 10) 0-1 s
 ```
 
-(Output of a test run on a synthetic heap of 2.7 million objects, to show the format; a real start reports a window of about 300 s or more.)
+(Example values that show the format, not the output of a recorded run; a real start reports a window of about 300 s or more.)
 
 | Key | Meaning |
 |---|---|
