@@ -21,7 +21,13 @@ jobs:
       - name: Update pip
         run: python -m pip install --upgrade pip
       - name: Install dependencies
-        run: pip install --upgrade -r requirements.txt
+        # Home Assistant limits the packages it does not pin itself in its own package_constraints.txt. Without
+        # that file pip takes the newest habluetooth, which the test harness cannot use. The test harness pins one
+        # exact Home Assistant, so it goes in first and the limits are read from the copy that was installed.
+        run: |
+          pip install --upgrade pytest-homeassistant-custom-component
+          limits="$(python -c "import homeassistant, os; print(os.path.join(os.path.dirname(homeassistant.__file__), 'package_constraints.txt'))")"
+          pip install --upgrade --constraint "$limits" -r requirements.txt
       - name: Run Unit Tests
         run: coverage run -m pytest
       - name: Coverage summary
