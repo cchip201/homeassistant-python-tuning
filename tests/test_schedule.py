@@ -91,6 +91,7 @@ def test_defaults_are_what_the_changelog_says() -> None:
         "refreeze_interval_hours": 6,
         "refreeze_pause_ms": 500,
         "full_collection_minutes": 45,
+        "early_thresholds": True,
     }
 
 

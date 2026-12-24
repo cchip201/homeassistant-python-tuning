@@ -87,7 +87,7 @@ async def test_home_assistant_serves_the_local_brand_icon(hass: HomeAssistant, h
 def test_manifest() -> None:
     manifest = json.loads((PKG / "manifest.json").read_text())
     assert manifest["domain"] == "gc_tuning"
-    assert manifest["version"] == "1.1.0"
+    assert manifest["version"] == "1.2.0"
     assert manifest["config_flow"] is True
     assert manifest["single_config_entry"] is True
     assert manifest["integration_type"] == "service"

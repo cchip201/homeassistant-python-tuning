@@ -1,8 +1,9 @@
 """gc_tuning: observe and tune CPython's cyclic garbage collector inside Home Assistant Core.
 
 Python 3.14's generational collector pauses the whole process for 2-3 s on every full (generation 2)
-collection of a large instance. After start-up this integration freezes the start-up heap and raises the
-generation-0 threshold, so full collections skip the objects that live as long as Home Assistant does.
+collection of a large instance. This integration raises the collector thresholds as soon as it is set up (1.2.0),
+and after the start-up delay freezes the start-up heap, so full collections skip the objects that live as long as
+Home Assistant does.
 Since 1.1.0 it also keeps that frozen heap small: a daily unfreeze + collect + freeze, a periodic re-freeze,
 and a full collection at least every N minutes. Each operation fires a `gc_tuning_operation` event.
 
@@ -25,6 +26,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from . import tuner as tuner_module
 from .const import (
+    CONF_EARLY_THRESHOLDS,
     CONF_ENABLED,
     CONF_FREEZE,
     CONF_LOG_MIN_MS,
@@ -100,7 +102,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: GcTuningConfigEntry) -> bool:
-    """Install the observer now; the tuning itself waits for the start-up delay."""
+    """Install the observer and raise the thresholds now; the freeze waits for the start-up delay."""
     domain_data = hass.data.setdefault(DATA_GC, DomainData())
     if domain_data.original_thresholds is None:
         t0, t1, t2 = tuner_module.gc.get_threshold()
@@ -118,7 +120,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: GcTuningConfigEntry) -> 
     runtime = GcRuntime(hass, entry, tuner, coordinator, domain_data)
     entry.runtime_data = runtime
     domain_data.runtime = runtime
-    _LOGGER.info("gc observer installed; enabled=%s, thresholds now %s", opts[CONF_ENABLED], tuner_module.gc.get_threshold())
+    runtime.sync_early_thresholds()  # before the first refresh and the platform set-up: the heap is growing right now
+    _LOGGER.info(
+        "gc observer installed; enabled=%s, early_thresholds=%s, thresholds now %s",
+        opts[CONF_ENABLED],
+        opts[CONF_EARLY_THRESHOLDS],
+        tuner_module.gc.get_threshold(),
+    )
 
     await coordinator.async_config_entry_first_refresh()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

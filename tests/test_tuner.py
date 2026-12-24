@@ -32,7 +32,8 @@ def test_callback_records_but_does_not_log_fast_collections(fake_gc: FakeGc, cap
     assert len(tuner.recent) == 0
 
 
-def test_every_full_collection_is_logged_at_info_and_slow_ones_at_warning(fake_gc: FakeGc, caplog: pytest.LogCaptureFixture) -> None:
+def test_every_full_collection_is_logged_once_at_info_and_slow_ones_once_at_warning(fake_gc: FakeGc, caplog: pytest.LogCaptureFixture) -> None:
+    """1.1.0 wrote an INFO line and a WARNING line for the same slow full collection; 1.2.0 writes one."""
     tuner = GcTuner(LOG, log_min_ms=500)
     tuner.install_callback()
     with caplog.at_level(logging.INFO, logger="test_gc_tuner"):
@@ -40,7 +41,6 @@ def test_every_full_collection_is_logged_at_info_and_slow_ones_at_warning(fake_g
         fake_gc.run(2, 2.2)
     levels = [(r.levelno, r.getMessage().split(" took ")[0]) for r in caplog.records]
     assert levels == [
-        (logging.INFO, "gc generation 2 collection"),
         (logging.INFO, "gc generation 2 collection"),
         (logging.WARNING, "gc generation 2 collection"),
     ]

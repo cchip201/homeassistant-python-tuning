@@ -21,6 +21,7 @@ from .const import (
     BOUNDS,
     CONF_DAILY_MAINTENANCE,
     CONF_DAILY_TIME,
+    CONF_EARLY_THRESHOLDS,
     CONF_ENABLED,
     CONF_FREEZE,
     CONF_FULL_MINUTES,
@@ -58,6 +59,7 @@ def settings_schema() -> vol.Schema:
             vol.Required(CONF_THRESHOLD0): _number(CONF_THRESHOLD0),
             vol.Required(CONF_THRESHOLD1): _number(CONF_THRESHOLD1),
             vol.Required(CONF_THRESHOLD2): _number(CONF_THRESHOLD2),
+            vol.Required(CONF_EARLY_THRESHOLDS): BooleanSelector(),
             vol.Required(CONF_FREEZE): BooleanSelector(),
             vol.Required(CONF_DAILY_MAINTENANCE): BooleanSelector(),
             vol.Required(CONF_DAILY_TIME): TimeSelector(),
@@ -119,8 +121,8 @@ class GcTuningOptionsFlow(OptionsFlow):
             description_placeholders={
                 "defaults": (
                     f"enabled, start delay {DEFAULT_OPTIONS[CONF_START_DELAY]} s, thresholds "
-                    f"{DEFAULT_OPTIONS[CONF_THRESHOLD0]} / {DEFAULT_OPTIONS[CONF_THRESHOLD1]} / {DEFAULT_OPTIONS[CONF_THRESHOLD2]}, "
-                    f"freeze on, daily maintenance at {str(DEFAULT_OPTIONS[CONF_DAILY_TIME])[:5]}, "
+                    f"{DEFAULT_OPTIONS[CONF_THRESHOLD0]} / {DEFAULT_OPTIONS[CONF_THRESHOLD1]} / {DEFAULT_OPTIONS[CONF_THRESHOLD2]} "
+                    f"raised at set-up, freeze on after the delay, daily maintenance at {str(DEFAULT_OPTIONS[CONF_DAILY_TIME])[:5]}, "
                     f"re-freeze every {DEFAULT_OPTIONS[CONF_REFREEZE_HOURS]} h once a full collection took "
                     f"{DEFAULT_OPTIONS[CONF_REFREEZE_PAUSE_MS]} ms, a full collection at least every "
                     f"{DEFAULT_OPTIONS[CONF_FULL_MINUTES]} min"

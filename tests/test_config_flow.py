@@ -50,12 +50,13 @@ async def test_import_flow_maps_the_old_yaml_keys(hass: HomeAssistant, fake_gc: 
         "threshold2": 9,
         "freeze": False,
         "log_min_ms": 250,
-        # the 0.1.0 YAML had no upkeep keys: they take the 1.1.0 defaults
+        # the 0.1.0 YAML had no upkeep keys and no early-thresholds key: they take the defaults
         "daily_maintenance": True,
         "daily_time": "04:30:00",
         "refreeze_interval_hours": 6,
         "refreeze_pause_ms": 500,
         "full_collection_minutes": 45,
+        "early_thresholds": True,
     }
 
 
@@ -122,6 +123,7 @@ FORM_VALUES: dict[str, Any] = {
     "threshold0": 50000,
     "threshold1": 10,
     "threshold2": 10,
+    "early_thresholds": True,
     "freeze": True,
     "daily_maintenance": True,
     "daily_time": "04:30:00",
@@ -164,9 +166,20 @@ async def test_options_flow_saves_whole_numbers(hass: HomeAssistant, fake_gc: Fa
         "refreeze_interval_hours": 4,
         "refreeze_pause_ms": 750,
         "full_collection_minutes": 30,
+        "early_thresholds": True,
     }
     assert all(type(v) in (int, bool, str) for v in entry.options.values())
-    assert all(type(v) is int for k, v in entry.options.items() if k not in ("enabled", "freeze", "daily_maintenance", "daily_time"))
+    assert all(
+        type(v) is int for k, v in entry.options.items() if k not in ("enabled", "freeze", "daily_maintenance", "daily_time", "early_thresholds")
+    )
+
+
+async def test_options_flow_saves_the_early_thresholds_switch(hass: HomeAssistant, fake_gc: FakeGc) -> None:
+    entry = await setup_entry(hass)
+    result = await _open_settings(hass, entry)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {**FORM_VALUES, "early_thresholds": False})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["early_thresholds"] is False
 
 
 @pytest.mark.parametrize(
@@ -208,7 +221,10 @@ async def test_options_flow_form_shows_the_current_values(hass: HomeAssistant, f
 
 
 async def test_reset_to_the_proven_defaults(hass: HomeAssistant, fake_gc: FakeGc) -> None:
-    entry = await setup_entry(hass, {"enabled": False, "start_delay": 900, "threshold0": 3000, "threshold1": 3, "threshold2": 4, "freeze": False, "log_min_ms": 20})
+    entry = await setup_entry(
+        hass,
+        {"enabled": False, "start_delay": 900, "threshold0": 3000, "threshold1": 3, "threshold2": 4, "early_thresholds": False, "freeze": False, "log_min_ms": 20},
+    )
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "reset"})
     assert result["type"] is FlowResultType.FORM

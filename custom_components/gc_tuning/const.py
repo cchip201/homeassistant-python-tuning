@@ -21,6 +21,8 @@ CONF_DAILY_TIME: Final = "daily_time"  # local time of that run, "HH:MM:SS"
 CONF_REFREEZE_HOURS: Final = "refreeze_interval_hours"  # collect + freeze every N hours (0 = off)
 CONF_REFREEZE_PAUSE_MS: Final = "refreeze_pause_ms"  # re-freeze only after a full collection this long (0 = always)
 CONF_FULL_MINUTES: Final = "full_collection_minutes"  # a full collection at least this often (0 = off)
+# 1.2.0: raise the thresholds as soon as the entry is set up; the freeze (and everything after it) still waits for the delay.
+CONF_EARLY_THRESHOLDS: Final = "early_thresholds"
 
 # YAML keys (import only).
 YAML_AUTO_APPLY: Final = "auto_apply"
@@ -30,7 +32,8 @@ YAML_DELAY: Final = "delay"
 # 17:29): one allocation burst ran 13 full collections of 0.73-0.91 s in 110 s; one burst is no proof, 50000 stays (changelog).
 THRESHOLD0_DEFAULT: Final = 50_000
 
-# The proven defaults of 1.1.0: the 1.0.0 fix (300 s, freeze, 50000 / 10 / 10) plus the upkeep that keeps the frozen heap small.
+# The defaults: the 1.0.0 fix (300 s, freeze, 50000 / 10 / 10), the 1.1.0 upkeep that keeps the frozen heap small, and
+# (1.2.0) the thresholds raised at set-up instead of after the delay.
 DEFAULT_OPTIONS: Final[dict[str, bool | int | str]] = {
     CONF_ENABLED: True,
     CONF_START_DELAY: 300,
@@ -44,6 +47,7 @@ DEFAULT_OPTIONS: Final[dict[str, bool | int | str]] = {
     CONF_REFREEZE_HOURS: 6,
     CONF_REFREEZE_PAUSE_MS: 500,
     CONF_FULL_MINUTES: 45,
+    CONF_EARLY_THRESHOLDS: True,
 }
 
 # Inclusive bounds for the integer options.
@@ -63,7 +67,10 @@ ZERO_OR_AT_LEAST: Final[dict[str, int]] = {CONF_FULL_MINUTES: 5}
 
 # Options that are text, not numbers or switches.
 TIME_OPTIONS: Final = (CONF_DAILY_TIME,)
-BOOLEAN_OPTIONS: Final = (CONF_ENABLED, CONF_FREEZE, CONF_DAILY_MAINTENANCE)
+BOOLEAN_OPTIONS: Final = (CONF_ENABLED, CONF_FREEZE, CONF_DAILY_MAINTENANCE, CONF_EARLY_THRESHOLDS)
+
+# A full collection of this many seconds or more counts as "long" in the start-up report (its key reads full_1s_or_more).
+LONG_PAUSE_SECONDS: Final = 1.0
 
 # How long a read of the frozen-object count is reused. gc.get_freeze_count() walks the whole permanent generation
 # (about 20 ms per 2.6 million objects on a quiet machine, several times that on a busy one) and holds the GIL.

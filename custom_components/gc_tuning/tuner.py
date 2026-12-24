@@ -7,11 +7,15 @@ period. The event loop stops, no state is written, every API call waits.
 
 Two separate jobs:
 - OBSERVE (always): gc.callbacks records every collection. The callback does arithmetic and a few small
-  list/deque appends only; every generation-2 collection is logged at INFO with its start time and
-  duration, and any collection >= log_min_ms at WARNING. No I/O beyond the log line.
+  list/deque appends only; every collection of log_min_ms or more is logged once at WARNING, every shorter
+  generation-2 collection once at INFO (1.2.0: one line per collection, no longer an INFO line and a WARNING
+  line for the same pause). No I/O beyond the log line.
+- TUNE EARLY (1.2.0, raise_early(), when the entry is set up): gc.set_threshold() only. Nothing is collected or
+  frozen, so it costs nothing, and the heap that grows during start-up is no longer walked by a full collection
+  every 200,000 net allocations. cancel_early() undoes it.
 - TUNE (only apply(), by service or after the start-up delay): one full collection, gc.freeze() so later
   full collections skip the start-up heap, gc.set_threshold() so collections run less often. restore()
-  undoes both.
+  undoes both. The apply after the start-up delay also logs the start-up report (one INFO line).
 - UPKEEP (1.1.0, driven by the runtime's schedules): maintain() = unfreeze + collect + freeze, freeze() = collect +
   freeze (the periodic re-freeze), collect() = one full collection. Every operation is recorded as an Operation
   and handed to `on_operation` (the runtime fires the bus event from there).
@@ -39,11 +43,13 @@ from .const import (
     ACTION_MAINTAIN_SERVICE,
     ACTION_RESTORE,
     ACTION_RETUNE,
+    ACTION_STARTUP_APPLY,
     ACTION_UNFREEZE_SERVICE,
     BOUNDS,
     CONF_THRESHOLD0,
     DEFAULT_OPTIONS,
     FROZEN_COUNT_MAX_AGE_SECONDS,
+    LONG_PAUSE_SECONDS,
     MAINTENANCE_ACTIONS,
 )
 
@@ -139,6 +145,13 @@ class GcTuner:
         self._t0: float = 0.0
         self._wall0: float = 0.0
         self._cb: Callable[[str, dict[str, Any]], None] | None = None
+        # 1.2.0: thresholds raised ahead of the apply, and what the start-up report is made of
+        self.early_active = False  # True while the thresholds were raised by raise_early() and apply() has not run
+        self.early_before: tuple[int, int, int] | None = None  # what gc.get_threshold() was before raise_early()
+        self.long_full = 0  # full collections of LONG_PAUSE_SECONDS or more since the observer was installed
+        self.installed_at: float | None = None  # perf-counter seconds when the observer was installed
+        self.startup_report: dict[str, Any] | None = None  # what the last start-up report held
+        self._threshold_history: list[tuple[float, tuple[int, int, int]]] = []  # (perf time, thresholds from then on)
 
     @property
     def frozen_by_us(self) -> bool:
@@ -164,6 +177,8 @@ class GcTuner:
         """Hook gc.callbacks (idempotent). Touches nothing else."""
         if self._cb is not None:
             return
+        self.installed_at = perf_counter()
+        self._note_thresholds()
         count, seconds, slowest, recent = self.count, self.seconds, self.slowest, self.recent
         fulls, buckets, log_min = self._fulls, self._buckets, self._log_min
         log = self._log
@@ -201,13 +216,14 @@ class GcTuner:
                 self.last_full_end = end
                 if self._forcing_tid != threading.get_ident() and dur > self.peak_auto_full:
                     self.peak_auto_full = dur
+                if dur >= LONG_PAUSE_SECONDS:
+                    self.long_full += 1
             log_min_s = log_min[0]
             if gen == 0 and dur < log_min_s:
                 return
             collected = info["collected"]
             recent.append((self._wall0, gen, dur, collected))
-            if gen == 2:
-                log.info("gc generation 2 collection took %.3f s, started %s, collected %d", dur, _stamp(self._wall0), collected)
+            # one line per collection (1.2.0): WARNING at or over the limit, INFO for a shorter full collection
             if dur >= log_min_s:
                 # the frozen count is the last one read: counting it here would walk the permanent generation
                 # (tens to hundreds of ms) right after a pause that was already too long
@@ -221,6 +237,8 @@ class GcTuner:
                     cache[1] if cache is not None else 0,
                     gc.get_threshold(),
                 )
+            elif gen == 2:
+                log.info("gc generation 2 collection took %.3f s, started %s, collected %d", dur, _stamp(self._wall0), collected)
 
         self._cb = _cb
         gc.callbacks.append(_cb)
@@ -244,6 +262,59 @@ class GcTuner:
         first_index = cutoff // BUCKET_SECONDS
         longest = max((b[1] for b in buckets if b[0] >= first_index), default=0.0)
         return {"full_collections": full, "longest_pause_seconds": longest}
+
+    # ---- thresholds in force, and the start-up report (1.2.0) -------------------------------------
+    def _note_thresholds(self) -> None:
+        """Remember the thresholds in force from now on, when they differ from the last ones noted."""
+        current = gc.get_threshold()
+        history = self._threshold_history
+        if not history or history[-1][1] != current:
+            history.append((perf_counter(), current))
+
+    def startup_window(self) -> dict[str, Any]:
+        """What the collector did since the observer was installed: counters and the thresholds in force, no heap walk."""
+        self._note_thresholds()  # thresholds changed by something else since the last note count from now on
+        now = perf_counter()
+        start = self.installed_at if self.installed_at is not None else self._threshold_history[0][0]
+        history = list(self._threshold_history)
+        segments = [
+            {
+                "thresholds": list(thresholds),
+                "from_seconds": round(max(at - start, 0.0), 1),
+                "to_seconds": round(max((history[i + 1][0] if i + 1 < len(history) else now) - start, 0.0), 1),
+            }
+            for i, (at, thresholds) in enumerate(history)
+        ]
+        return {
+            "window_seconds": round(max(now - start, 0.0), 1),
+            "full_since_process_start": int(gc.get_stats()[2]["collections"]),
+            "full_observed": self.count[2],
+            "full_long": self.long_full,
+            "longest_full_seconds": round(self.slowest[2], 3),
+            "longest_any_seconds": round(max(self.slowest), 3),
+            "full_pause_seconds": round(self.seconds[2], 3),
+            "all_pause_seconds": round(sum(self.seconds), 3),
+            "thresholds": segments,
+        }
+
+    def _log_startup_report(self, window: dict[str, Any]) -> None:
+        """The one INFO line of the start-up report: what the main loop paid for garbage collection until the apply."""
+        self.startup_report = window
+        self._log.info(
+            "gc start-up report: window_s=%.0f, full_since_process_start=%d, full_observed=%d, full_1s_or_more=%d, "
+            "longest_full_s=%.3f, longest_any_s=%.3f, full_pause_s=%.3f, all_pause_s=%.3f, thresholds=%s",
+            window["window_seconds"],
+            window["full_since_process_start"],
+            window["full_observed"],
+            window["full_long"],
+            window["longest_full_seconds"],
+            window["longest_any_seconds"],
+            window["full_pause_seconds"],
+            window["all_pause_seconds"],
+            "; ".join(
+                "{} {:.0f}-{:.0f} s".format(tuple(seg["thresholds"]), seg["from_seconds"], seg["to_seconds"]) for seg in window["thresholds"]
+            ),
+        )
 
     # ---- the frozen-object count (O(frozen objects): read it sparingly) ---------------------------
     def frozen_read(self) -> int:
@@ -308,8 +379,13 @@ class GcTuner:
 
     # ---- tuning (never runs on its own) --------------------------------------------------------
     def apply(self, action: str = ACTION_APPLY_SERVICE) -> dict[str, Any]:
-        """One full collection, then (if configured) freeze the heap, then set the thresholds."""
-        before = gc.get_threshold()
+        """One full collection, then (if configured) freeze the heap, then set the thresholds.
+
+        After the start-up delay (`startup_apply`) it also logs the start-up report, made from the counters as they were
+        before this apply's own full collection.
+        """
+        before = self.early_before if self.early_active and self.early_before is not None else gc.get_threshold()
+        window = self.startup_window() if action == ACTION_STARTUP_APPLY else None
         frozen_before = self.frozen_count()
         started = perf_counter()
         collected, collect_s = self._forced_collect()
@@ -319,6 +395,9 @@ class GcTuner:
             self._mark_frozen(reset=True)
             frozen = self.frozen_read()
         gc.set_threshold(*self.thresholds)
+        self.early_active = False
+        self.early_before = None
+        self._note_thresholds()
         self.applied = {
             "collected": collected,
             "collect_seconds": round(collect_s, 3),
@@ -336,8 +415,43 @@ class GcTuner:
             before,
             gc.get_threshold(),
         )
+        if window is not None:
+            self._log_startup_report(window)
         self._finish(action, collected, frozen_before, frozen, perf_counter() - started)
         return dict(self.applied)
+
+    def raise_early(self) -> bool:
+        """Set the configured thresholds now, ahead of apply(): no collection, no freeze. True when the thresholds changed.
+
+        The thresholds found are kept as `early_before` (apply() reports them as `thresholds_before`). Calling it again
+        with the same settings does nothing; with new settings it sets them.
+        """
+        current = gc.get_threshold()
+        if self.early_active and current == self.thresholds:
+            return False
+        gc.set_threshold(*self.thresholds)
+        if not self.early_active:
+            self.early_before = current
+            self.early_active = True
+        self._note_thresholds()
+        if current == gc.get_threshold():
+            return False  # the collector already had these thresholds: nothing changed, nothing to say
+        self._log.warning(
+            "gc thresholds raised early: %s -> %s; the freeze waits for the start-up delay", current, gc.get_threshold()
+        )
+        return True
+
+    def cancel_early(self, original: tuple[int, int, int]) -> bool:
+        """Undo raise_early(): put `original` back. True when it did something; nothing happens when no early raise is in force."""
+        if not self.early_active:
+            return False
+        before = gc.get_threshold()
+        gc.set_threshold(*original)
+        self.early_active = False
+        self.early_before = None
+        self._note_thresholds()
+        self._log.warning("gc early thresholds withdrawn: %s -> %s", before, gc.get_threshold())
+        return True
 
     def retune(self) -> dict[str, Any]:
         """After apply(): follow new settings without a second heap-wide freeze.
@@ -382,6 +496,9 @@ class GcTuner:
             self._froze = False
             self._set_frozen_known(0)
         gc.set_threshold(*thresholds)
+        self.early_active = False
+        self.early_before = None
+        self._note_thresholds()
         self.applied = None
         self.applied_at = None
         res = {"unfrozen": unfrozen, "thresholds_before": list(before), "thresholds": list(gc.get_threshold())}

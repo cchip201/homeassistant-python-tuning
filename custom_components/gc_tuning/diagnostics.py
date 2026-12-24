@@ -46,6 +46,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
             "upkeep_allowed": runtime.upkeep_allowed(),
             "longest_automatic_full_collection_since_freeze_s": round(tuner.peak_auto_full, 3),
             "original_thresholds": list(runtime.original_thresholds),
+            "early_thresholds_in_force": tuner.early_active,
+            "startup_report": tuner.startup_report,
         },
         "stats": tuner.stats(recent=50),
         "last_hour": tuner.last_hour(),

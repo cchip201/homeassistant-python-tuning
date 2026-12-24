@@ -21,6 +21,7 @@ from .const import (
     ACTION_STARTUP_APPLY,
     CONF_DAILY_MAINTENANCE,
     CONF_DAILY_TIME,
+    CONF_EARLY_THRESHOLDS,
     CONF_ENABLED,
     CONF_FREEZE,
     CONF_FULL_MINUTES,
@@ -114,7 +115,7 @@ class GcRuntime:
         """Entry unload: cancel the timer, give the process its own settings back, unhook the observer."""
         self._cancel()
         self._cancel_schedules()
-        if self.tuner.applied is not None or self.tuner.frozen_by_us:
+        if self.tuner.applied is not None or self.tuner.frozen_by_us or self.tuner.early_active:
             self.tuner.restore(self.original_thresholds)
         self.tuner.on_operation = None
         self.tuner.remove_callback()
@@ -140,7 +141,8 @@ class GcRuntime:
         """Bring the collector in line with the options. Safe to call at any time and as often as needed.
 
         - disabled: restore (unfreeze what we froze, original thresholds)
-        - enabled, never applied: wait out the start-up delay (counted from the start of Home Assistant), then
+        - enabled, never applied: the thresholds are raised at once (option `early_thresholds`, 1.2.0; withdrawn when
+          the option is off); then wait out the start-up delay (counted from the start of Home Assistant) and
           apply once: collect, freeze, thresholds
         - enabled, already applied: new thresholds at once; no second heap-wide freeze; the upkeep timers follow
           the options
@@ -151,7 +153,7 @@ class GcRuntime:
         self._configure_tuner(opts)
         tuner = self.tuner
         if not opts[CONF_ENABLED]:
-            if tuner.applied is not None or tuner.frozen_by_us:
+            if tuner.applied is not None or tuner.frozen_by_us or tuner.early_active:
                 tuner.restore(self.original_thresholds)
             self.publish()
             return
@@ -160,6 +162,8 @@ class GcRuntime:
             self._arm_schedules()
             self.publish()
             return
+        if self.sync_early_thresholds():
+            self.publish()
         started_at = self.domain_data.started_at
         if started_at is None:
             return  # _on_started calls reconcile() again
@@ -168,6 +172,32 @@ class GcRuntime:
             self._apply()
         else:
             self._cancel_timer = async_call_later(self.hass, remaining, self._timer_fired)
+
+    def _apply_due(self, opts: Options) -> bool:
+        """True when Home Assistant has started and the start-up delay of this start is already over."""
+        started_at = self.domain_data.started_at
+        return started_at is not None and started_at + int(opts[CONF_START_DELAY]) - self.hass.loop.time() <= 0
+
+    @callback
+    def sync_early_thresholds(self) -> bool:
+        """Raise the thresholds ahead of the apply, or withdraw them (1.2.0). True when the thresholds in force changed.
+
+        Called as soon as the entry is set up, before Home Assistant has started, and again by every reconcile. Raises when
+        the tuning is enabled, nothing was applied yet, the option `early_thresholds` is on and the apply is not already
+        due (then the apply sets them). No collection and no freeze: those wait for the start-up delay. Withdraws the raise
+        when the option is turned off while waiting. A failure is logged and never fails the entry.
+        """
+        tuner = self.tuner
+        opts = self.options
+        if tuner.applied is not None or not opts[CONF_ENABLED] or self._apply_due(opts):
+            return False
+        try:
+            if opts[CONF_EARLY_THRESHOLDS]:
+                return tuner.raise_early()
+            return tuner.cancel_early(self.original_thresholds)
+        except Exception:  # noqa: BLE001 - an early raise must never take the entry down
+            _LOGGER.exception("gc early thresholds failed")
+            return False
 
     @callback
     def _timer_fired(self, _now: Any) -> None:

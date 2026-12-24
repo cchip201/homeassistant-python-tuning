@@ -16,6 +16,7 @@ from homeassistant.setup import async_setup_component
 from custom_components.gc_tuning import tuner as tuner_module
 from custom_components.gc_tuning.const import (
     CONF_DAILY_MAINTENANCE,
+    CONF_EARLY_THRESHOLDS,
     CONF_FULL_MINUTES,
     CONF_REFREEZE_HOURS,
     DEFAULT_OPTIONS,
@@ -136,12 +137,17 @@ def real_gc_guard() -> Generator[None]:
 # whenever a test moves the clock) are off unless a test asks for them with UPKEEP_ON.
 UPKEEP_OFF: dict[str, Any] = {CONF_DAILY_MAINTENANCE: False, CONF_REFREEZE_HOURS: 0, CONF_FULL_MINUTES: 0}
 UPKEEP_ON: dict[str, Any] = {k: DEFAULT_OPTIONS[k] for k in UPKEEP_OFF}
+# 1.2.0 raises the thresholds when the entry is set up. The tests of the apply, the options and the unload assert "nothing is
+# touched before the start-up delay", so they run with the early raise off; EARLY_ON (the default) is what the early tests use.
+EARLY_OFF: dict[str, Any] = {CONF_EARLY_THRESHOLDS: False}
+EARLY_ON: dict[str, Any] = {CONF_EARLY_THRESHOLDS: True}
 
 
 def make_entry(options: dict[str, Any] | None = None, **kwargs: Any) -> MockConfigEntry:
-    """The single entry: the proven defaults with the upkeep off, unless `options` says otherwise."""
+    """The single entry: the proven defaults with the upkeep and the early thresholds off, unless `options` says otherwise."""
     merged = dict(DEFAULT_OPTIONS)
     merged.update(UPKEEP_OFF)
+    merged.update(EARLY_OFF)
     merged.update(options or {})
     return MockConfigEntry(domain=DOMAIN, title="GC tuning", data={}, options=merged, **kwargs)
 
