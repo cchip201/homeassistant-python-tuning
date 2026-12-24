@@ -419,7 +419,9 @@ async def test_the_early_raise_on_the_real_collector(hass: HomeAssistant) -> Non
     entry = await setup_entry(hass, EARLY_ON)
 
     assert gc.get_threshold() == RAISED
-    assert gc.get_freeze_count() == before_frozen
+    # Frozen objects are still freed by reference counting, so the count may fall while the
+    # entry sets up; set-up froze nothing when it did not grow.
+    assert gc.get_freeze_count() <= before_frozen
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
