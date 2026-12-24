@@ -15,12 +15,33 @@ so they must be applied again after every start. Home Assistant has no setting f
 
 | Step | Effect |
 |---|---|
+| As soon as the integration is set up (1.2.0; before, after the delay): `gc.set_threshold(50000, 10, 10)` | a young-generation collection runs after 50,000 new objects instead of 2,000, and a full collection after 5,000,000 net allocations instead of 200,000: far fewer collections while the heap grows during start-up |
 | After the start-up delay (default 300 s after Home Assistant has started): one `gc.collect()` | the start-up objects exist and the garbage is gone |
 | `gc.freeze()` | the objects that live as long as Home Assistant are never walked again; a full collection checks a small fraction (0.3-0.6 s instead of 2-3 s on the instance this was built on) |
-| `gc.set_threshold(50000, 10, 10)` | a young-generation collection runs after 50,000 new objects instead of 2,000: far fewer collections |
 
 Measured on the instance this was built for (1.0.0, 24 hours): pauses of 1 s or more went from 7.7 to 0.42 an hour, the
 longest 1.46 s, memory flat.
+
+### Thresholds at set-up (1.2.0)
+
+1.0.0 and 1.1.0 left Python's thresholds (2000 / 10 / 10) in force until the apply, 300 s after Home Assistant had started. While Home Assistant
+loads its integrations the heap grows to millions of objects, and with those thresholds a full collection walks all of it after every
+200,000 net allocations. On the instance this was built for, 151 of the 183 pauses of 1 s or more between 2026-12-17 and 2026-12-24 (83 %)
+fell in the first 5 minutes after one of 19 starts. 1.2.0 sets the thresholds as soon as the entry is set up; the option "Raise the thresholds
+early" (on by default) switches that off. Only the thresholds move early: the full collection and the freeze still wait for the delay.
+
+- **What bounds memory until the apply.** Generation 0 collections still run every 50,000 net allocations and generation 1 collections every 500,000, so
+  cycles that die young are freed as before. Cycles that survive those and die later wait for the full collection of the apply (at most the start delay,
+  60 to 1800 s, after Home Assistant has started) or for the full collection Python starts itself after 5,000,000 net allocations. The 45-minute
+  collection and the daily maintenance are armed by the apply, as before.
+- **Worst case.** An apply that fails, or a start that never ends, keeps the raised thresholds without a freeze and without the 45-minute collection.
+  Full collections then come after 5,000,000 net allocations, each walking the whole unfrozen heap (2 to 3 s on the instance this was built on), and
+  the garbage that outlived two young collections stays until then. Turn the option off to get the 1.1.0 behaviour.
+- **Other code that reads or sets the thresholds.** Home Assistant Core 2026.10 does not. The integration keeps the thresholds it found at its first
+  load and puts exactly those back on unload, also before the apply. Another integration that sets them in the same process (GC Manager is one) wins or
+  loses depending on which ran last; do not run both.
+- **Unload and options.** Unloading, turning "Enabled" off, or turning the option off while the tuning waits puts Python's own thresholds back at once;
+  changing a threshold while it waits sets the new value at once.
 
 ### Keeping the frozen heap small (1.1.0)
 
@@ -71,17 +92,45 @@ Changes apply at once. Home Assistant is not restarted.
 | Generation 0 threshold | 50000 | 700-200000 | new objects between young collections (Python: 2000) |
 | Generation 1 threshold | 10 | 1-100 | |
 | Generation 2 threshold | 10 | 1-100 | |
+| Raise the thresholds early | on | | set the three thresholds when the integration is set up instead of after the start delay; the full collection and the freeze still wait for the delay; off: nothing changes until the delay is over (the 1.1.0 behaviour); ignored while "Enabled" is off |
 | Freeze the start-up objects | on | | `gc.freeze()` once; turning it off later unfreezes. The upkeep needs it. |
 | Daily maintenance | on | | unfreeze, collect, freeze once a day |
 | Daily maintenance time | 04:30 | local time | also the anchor of the re-freeze slots; choose a quiet hour |
 | Re-freeze every | 6 h | 0-24 | 0 = off; rounded to 1, 2, 3, 4, 6, 8, 12 or 24 (a tie goes to the shorter) |
 | Re-freeze only after a full collection of | 500 ms | 0-10000 | 0 = every slot runs; ignored while the daily maintenance is off |
 | Full collection at least every | 45 min | 0, 5-1440 | 0 = off; 1 to 4 is raised to 5 |
-| Log collections longer than | 500 ms | 10-60000 | a WARNING per slow collection (every full collection is logged at INFO anyway) |
+| Log collections longer than | 500 ms | 10-60000 | a collection this long or longer is logged once, at WARNING; a shorter full collection is logged once, at INFO |
 
 "Reset to the proven defaults" is a menu entry of Configure and stores the values above. Freezing happens once per
 start; a later change of the thresholds does not freeze a second time. An entry stored by 1.0.0 needs no migration: the
 new options read as their defaults until the form is saved once.
+
+## Log lines (1.2.0)
+
+One line per collection: a collection of "Log collections longer than" or more at WARNING (`gc generation N collection took X s (started, collected, frozen, thresholds)`),
+a shorter full collection at INFO (`gc generation 2 collection took X s, started, collected`). Generation 0 and 1 collections shorter than the limit are not logged.
+1.1.0 wrote both lines for a slow full collection. A query for every full collection reads both forms: they start with `gc generation 2 collection took`.
+
+### The start-up report
+
+After the start-up delay, just before the apply's own full collection, one INFO line (the service `gc_tuning.apply` does not write it):
+
+```
+gc start-up report: window_s=1, full_since_process_start=0, full_observed=0, full_1s_or_more=0, longest_full_s=0.000, longest_any_s=0.068, full_pause_s=0.000, all_pause_s=0.316, thresholds=(2000, 10, 10) 0-0 s; (50000, 10, 10) 0-1 s
+```
+
+(Output of a test run on a synthetic heap of 2.7 million objects, to show the format; a real start reports a window of about 300 s or more.)
+
+| Key | Meaning |
+|---|---|
+| `window_s` | seconds since the observer was installed |
+| `full_since_process_start` | full collections since the Python process started (`gc.get_stats()`); the difference to `full_observed` ran before the observer existed |
+| `full_observed`, `full_1s_or_more` | full collections since the observer was installed, and how many of them took 1 s or more |
+| `longest_full_s`, `longest_any_s` | the longest full collection, and the longest of any generation |
+| `full_pause_s`, `all_pause_s` | the time the process stood still in full collections, and in all collections |
+| `thresholds` | the thresholds in force, each with the seconds (counted from the observer) it was in force; two entries mean the early raise was in effect |
+
+The same values are in the diagnostics download (`runtime.startup_report`, and `runtime.early_thresholds_in_force`). To compare two starts, read this line after each start.
 
 ## Sensors (diagnostic, one device)
 
@@ -137,7 +186,7 @@ conditions:
 
 ## Diagnostics
 
-Settings, Devices & services, GC tuning, Download diagnostics: options, collector state, the `stats` response, the sensor values. No secrets are involved.
+Settings, Devices & services, GC tuning, Download diagnostics: options, collector state, the `stats` response, the sensor values and the start-up report. No secrets are involved.
 
 ## Development
 
