@@ -111,6 +111,9 @@ One line per collection: a collection of "Log collections longer than" or more a
 a shorter full collection at INFO (`gc generation 2 collection took X s, started, collected`). Generation 0 and 1 collections shorter than the limit are not logged.
 1.1.0 wrote both lines for a slow full collection. A query for every full collection reads both forms: they start with `gc generation 2 collection took`.
 
+The planned upkeep (the apply after the start-up delay, the early thresholds, the daily maintenance, the scheduled re-freeze) is expected to pause, so its
+lines, the collection line included, are INFO (1.2.1). A planned pause of 10 s or more is a WARNING, and so is anything you start with a service.
+
 ### The start-up report
 
 After the start-up delay the apply logs one INFO line, after its own `gc tuning applied` line (the service `gc_tuning.apply` does not write it). The numbers in it are taken before the apply's own full collection, so that collection is not counted in them:

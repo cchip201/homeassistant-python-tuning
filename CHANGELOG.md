@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.1
+The integration's own planned upkeep logs at INFO, not WARNING: the apply after the start-up delay, the early thresholds, the daily maintenance and the scheduled re-freeze. Its pause is expected, and on a large instance the daily maintenance takes several seconds. A planned pause of 10 s or more is still a WARNING, and so are the services you call, `gc tuning retuned` / `restored`, and any collection Python starts itself that takes "Log collections longer than" or more.
+
 ## 1.2.0
 The thresholds are raised when the integration is set up, a collection is logged once, and the apply after the start-up delay logs a start-up report. The sensors, the services and the `gc_tuning_operation` event are unchanged.
 

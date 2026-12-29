@@ -104,6 +104,10 @@ ACTION_PERIODIC_COLLECTION: Final = "periodic_collection"  # "a full collection 
 ACTION_RETUNE: Final = "retune"
 ACTION_RESTORE: Final = "restore"
 MAINTENANCE_ACTIONS: Final = (ACTION_DAILY_MAINTENANCE, ACTION_PERIODIC_MAINTENANCE, ACTION_MAINTAIN_SERVICE)
+# What the integration runs by itself on a schedule or after a start. Its pause is expected, so its lines are INFO
+# while the pause stays under PLANNED_PAUSE_WARN_SECONDS; a service call or a longer pause is a WARNING.
+PLANNED_ACTIONS: Final = (ACTION_STARTUP_APPLY, ACTION_DAILY_MAINTENANCE, ACTION_PERIODIC_MAINTENANCE, ACTION_PERIODIC_REFREEZE)
+PLANNED_PAUSE_WARN_SECONDS: Final = 10.0
 
 # The scheduled upkeep skips a run that follows another too closely.
 MIN_RESET_GAP_SECONDS: Final = 3600.0  # daily maintenance after an apply or another maintenance

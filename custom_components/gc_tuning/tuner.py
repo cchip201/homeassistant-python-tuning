@@ -51,6 +51,8 @@ from .const import (
     FROZEN_COUNT_MAX_AGE_SECONDS,
     LONG_PAUSE_SECONDS,
     MAINTENANCE_ACTIONS,
+    PLANNED_ACTIONS,
+    PLANNED_PAUSE_WARN_SECONDS,
 )
 
 DEFAULT_THRESHOLDS = (
@@ -141,6 +143,7 @@ class GcTuner:
         self.last_freeze_at: float | None = None  # end of the last freeze of this object
         self.last_reset_at: float | None = None  # end of the last apply or maintenance (a freeze of a freshly collected heap)
         self._forcing_tid: int | None = None  # thread of our own collect in flight
+        self._planned_tid: int | None = None  # the same, while that collect belongs to a planned action
         self._frozen_cache: tuple[float, int] | None = None  # (perf time, count)
         self._t0: float = 0.0
         self._wall0: float = 0.0
@@ -224,7 +227,9 @@ class GcTuner:
             collected = info["collected"]
             recent.append((self._wall0, gen, dur, collected))
             # one line per collection (1.2.0): WARNING at or over the limit, INFO for a shorter full collection
-            if dur >= log_min_s:
+            # and for the expected pause of our own planned upkeep
+            planned = self._planned_tid == threading.get_ident() and dur < PLANNED_PAUSE_WARN_SECONDS
+            if dur >= log_min_s and not planned:
                 # the frozen count is the last one read: counting it here would walk the permanent generation
                 # (tens to hundreds of ms) right after a pause that was already too long
                 cache = self._frozen_cache
@@ -334,15 +339,24 @@ class GcTuner:
         self._frozen_cache = (perf_counter(), count)
 
     # ---- operations ------------------------------------------------------------------------------
-    def _forced_collect(self) -> tuple[int, float]:
+    def _forced_collect(self, action: str) -> tuple[int, float]:
         """gc.collect() made by us: its pause does not count towards `peak_auto_full`."""
         self._forcing_tid = threading.get_ident()
+        self._planned_tid = self._forcing_tid if action in PLANNED_ACTIONS else None
         started = perf_counter()
         try:
             collected = gc.collect()
         finally:
             self._forcing_tid = None
+            self._planned_tid = None
         return collected, perf_counter() - started
+
+    @staticmethod
+    def _level(action: str, seconds: float) -> int:
+        """INFO for a planned action whose pause is as expected, WARNING for everything else."""
+        if action in PLANNED_ACTIONS and seconds < PLANNED_PAUSE_WARN_SECONDS:
+            return logging.INFO
+        return logging.WARNING
 
     def _mark_frozen(self, *, reset: bool) -> None:
         """Bookkeeping after one of our gc.freeze() calls."""
@@ -388,7 +402,7 @@ class GcTuner:
         window = self.startup_window() if action == ACTION_STARTUP_APPLY else None
         frozen_before = self.frozen_count()
         started = perf_counter()
-        collected, collect_s = self._forced_collect()
+        collected, collect_s = self._forced_collect(action)
         frozen = 0
         if self.freeze_on_apply:
             gc.freeze()
@@ -407,7 +421,8 @@ class GcTuner:
             "at": _clock(),
         }
         self.applied_at = datetime.now(UTC)
-        self._log.warning(
+        self._log.log(
+            self._level(action, collect_s),
             "gc tuning applied: full collection %.3f s collected %d; frozen %d objects; thresholds %s -> %s",
             collect_s,
             collected,
@@ -436,7 +451,7 @@ class GcTuner:
         self._note_thresholds()
         if current == gc.get_threshold():
             return False  # the collector already had these thresholds: nothing changed, nothing to say
-        self._log.warning(
+        self._log.info(
             "gc thresholds raised early: %s -> %s; the freeze waits for the start-up delay", current, gc.get_threshold()
         )
         return True
@@ -466,7 +481,7 @@ class GcTuner:
         collected = 0
         action = "thresholds"
         if self.freeze_on_apply and not self._froze:
-            collected, _ = self._forced_collect()
+            collected, _ = self._forced_collect(ACTION_RETUNE)
             gc.freeze()
             self._mark_frozen(reset=True)
             frozen_after = self.frozen_read()
@@ -510,12 +525,12 @@ class GcTuner:
         """Collect once, then move every tracked object into the permanent generation (also the periodic re-freeze)."""
         frozen_before = self.frozen_count()
         started = perf_counter()
-        collected, collect_s = self._forced_collect()
+        collected, collect_s = self._forced_collect(action)
         gc.freeze()
         self._mark_frozen(reset=False)
         frozen = self.frozen_read()
         res = {"collected": collected, "collect_seconds": round(collect_s, 3), "frozen": frozen}
-        self._log.warning("gc freeze: full collection %.3f s collected %d; frozen now %d", collect_s, collected, frozen)
+        self._log.log(self._level(action, collect_s), "gc freeze: full collection %.3f s collected %d; frozen now %d", collect_s, collected, frozen)
         self._finish(action, collected, frozen_before, frozen, perf_counter() - started)
         return res
 
@@ -533,7 +548,7 @@ class GcTuner:
 
     def collect(self, action: str = ACTION_COLLECT_SERVICE, *, log: bool = True) -> dict[str, Any]:
         """Time one full collection (the pause the event loop sees)."""
-        collected, dur = self._forced_collect()
+        collected, dur = self._forced_collect(action)
         frozen = self.frozen_count()
         res = {"collected": collected, "seconds": round(dur, 3), "frozen": frozen}
         if log:
@@ -548,13 +563,14 @@ class GcTuner:
         gc.unfreeze()
         self._froze = False
         try:
-            collected, collect_s = self._forced_collect()
+            collected, collect_s = self._forced_collect(action)
         finally:
             gc.freeze()
             self._mark_frozen(reset=True)
         frozen = self.frozen_read()
         res = {"collected": collected, "collect_seconds": round(collect_s, 3), "frozen_before": frozen_before, "frozen": frozen}
-        self._finish(action, collected, frozen_before, frozen, perf_counter() - started, level=logging.WARNING)
+        seconds = perf_counter() - started
+        self._finish(action, collected, frozen_before, frozen, seconds, level=self._level(action, seconds))
         return res
 
     def stats(self, recent: int = 20) -> dict[str, Any]:

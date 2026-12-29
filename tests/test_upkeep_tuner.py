@@ -238,3 +238,50 @@ def test_operations_run_on_the_real_collector(real_gc_guard: None) -> None:
     finally:
         tuner.remove_callback()
         gc.unfreeze()
+
+
+@pytest.mark.parametrize(
+    ("action", "pause", "level"),
+    [
+        ("daily_maintenance", 4.3, logging.INFO),  # planned: expected pause
+        ("daily_maintenance", 10.0, logging.WARNING),  # planned but far longer than it should be
+        ("periodic_maintenance", 4.3, logging.INFO),
+        ("maintain_service", 4.3, logging.WARNING),  # asked for by hand: as before
+    ],
+)
+def test_planned_maintenance_is_quiet_until_its_pause_is_too_long(
+    fake_gc: FakeGc, caplog: pytest.LogCaptureFixture, action: str, pause: float, level: int
+) -> None:
+    tuner = _tuner(fake_gc, log_min_ms=2000)
+    tuner.apply()
+    fake_gc.collect_seconds = pause
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="test_gc_upkeep"):
+        tuner.maintain(action)
+    assert [r.levelno for r in caplog.records] == [level, level]  # the collection line and the operation line
+    assert caplog.records[0].getMessage().startswith("gc generation 2 collection took")
+    assert caplog.records[1].getMessage().startswith(f"gc operation {action}:")
+    assert tuner._planned_tid is None
+
+
+def test_the_startup_apply_and_a_scheduled_refreeze_are_quiet(fake_gc: FakeGc, caplog: pytest.LogCaptureFixture) -> None:
+    tuner = _tuner(fake_gc, log_min_ms=500)
+    fake_gc.collect_seconds = 2.7
+    with caplog.at_level(logging.DEBUG, logger="test_gc_upkeep"):
+        tuner.apply("startup_apply")
+        tuner.freeze("periodic_refreeze")
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert any("gc tuning applied" in r.getMessage() for r in caplog.records)
+    assert any("gc freeze: full collection" in r.getMessage() for r in caplog.records)
+
+
+def test_an_automatic_collection_over_the_limit_still_warns_after_planned_upkeep(
+    fake_gc: FakeGc, caplog: pytest.LogCaptureFixture
+) -> None:
+    tuner = _tuner(fake_gc, log_min_ms=2000)
+    tuner.apply("startup_apply")
+    tuner.maintain("daily_maintenance")
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="test_gc_upkeep"):
+        fake_gc.run(2, 2.4)
+    assert [r.levelno for r in caplog.records] == [logging.WARNING]
